@@ -1,7 +1,7 @@
 -- TODO: handle extra logic for extracting var into class scope
 local M = {}
 
-local async = vim.async or require "async"
+local async = require "refactoring.async"
 local range = vim.range
 local pos = vim.pos
 local ts = vim.treesitter

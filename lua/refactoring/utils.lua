@@ -1,5 +1,5 @@
 local api = vim.api
-local async = vim.async or require "async"
+local async = require "refactoring.async"
 local range = vim.range
 local pos = vim.pos
 local lsp = vim.lsp

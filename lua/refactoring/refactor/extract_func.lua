@@ -1,4 +1,4 @@
-local async = vim.async or require "async"
+local async = require "refactoring.async"
 local pos = vim.pos
 local range = vim.range
 local iter = vim.iter

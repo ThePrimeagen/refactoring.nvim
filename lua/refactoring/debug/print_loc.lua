@@ -1,6 +1,6 @@
 local api = vim.api
 local ts = vim.treesitter
-local async = vim.async or require "async"
+local async = require "refactoring.async"
 local iter = vim.iter
 local pos = vim.pos
 local range = vim.range
