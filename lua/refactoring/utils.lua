@@ -402,6 +402,7 @@ function M.get_references(buf, nested_lang_tree, query)
               reference_type = metadata.reference_type,
               type = metadata.types and metadata.types[i],
               declaration = metadata.declaration,
+              scope_declaration = metadata.scope_declaration,
               field = metadata.field,
               function_call_identifier = metadata.function_call_identifier,
             })

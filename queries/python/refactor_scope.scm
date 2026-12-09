@@ -12,3 +12,5 @@
 (list_comprehension) @scope.inside @scope
 
 (set_comprehension) @scope.inside @scope
+
+(generator_expression) @scope.inside @scope
