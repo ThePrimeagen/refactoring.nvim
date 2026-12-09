@@ -221,11 +221,69 @@ end
 
 ---@class refactor.extract_func.Opts
 ---@field selected_range vim.Range
+---@field range_type 'v' | 'V' | ''
 ---@field in_buf integer
 ---@field lines string[]
 ---@field out_buf integer
 ---@field fn_name string
 ---@field config refactor.Config
+
+---Node types that the grammar of `lang` classifies as expressions, taken from
+---its supertypes (e.g. `expression`, `primary_expression`, `_expression`).
+---Empty for parsers without supertype information (ABI < 15).
+---@param lang string
+---@return {[string]: true}
+local function get_supertype_expressions(lang)
+  local ok, info = pcall(ts.language.inspect, lang)
+  local supertypes = ok and info.supertypes or {} ---@type {[string]: string[]}
+
+  local types = {} ---@type {[string]: true}
+  ---@param supertype string
+  local function add(supertype)
+    for _, subtype in ipairs(supertypes[supertype] or {}) do
+      if not types[subtype] then
+        types[subtype] = true
+        add(subtype)
+      end
+    end
+  end
+  for supertype in pairs(supertypes) do
+    if supertype:match "expression$" then add(supertype) end
+  end
+  return types
+end
+
+---If a charwise selection covers exactly one expression node, return that node
+---@param lang_tree vim.treesitter.LanguageTree
+---@param lang string
+---@param selected_range vim.Range
+---@param range_type 'v' | 'V' | ''
+---@return TSNode|nil
+local function get_selected_expression(lang_tree, lang, selected_range, range_type)
+  if range_type ~= "v" then return end
+
+  -- Supertypes are missing in older parsers and incomplete in some (e.g. Lua
+  -- lacks `binary_expression`), so also go by the `*_expression` naming
+  -- convention. Assignments are excluded: they read as statements.
+  local supertype_expressions = get_supertype_expressions(lang)
+  ---@param type string
+  local function is_expression(type)
+    if type:match "statement" or type:match "declaration" or type:match "assignment" then return false end
+    return supertype_expressions[type] or type:match "_expression$" ~= nil
+  end
+
+  local srow, scol, erow, ecol =
+    selected_range.start_row, selected_range.start_col, selected_range.end_row, selected_range.end_col
+  local node = lang_tree:named_node_for_range { srow, scol, erow, ecol }
+  -- A node and its ancestors can share the same range (e.g. `call` inside
+  -- `expression_statement` in Python), check all of them
+  while node do
+    local nsrow, nscol, nerow, necol = node:range()
+    if nsrow ~= srow or nscol ~= scol or nerow ~= erow or necol ~= ecol then return end
+    if is_expression(node:type()) then return node end
+    node = node:parent()
+  end
+end
 
 ---@param opts refactor.extract_func.Opts
 local function extract_func(opts)
@@ -611,7 +669,25 @@ local function extract_func(opts)
   if not get_function_declaration then return code_gen_error("function_declaration", lang) end
   local get_function_call = code_generation.function_call[lang]
   if not get_function_call then return code_gen_error("function_call", lang) end
-  if #return_values > 0 then
+  -- When extracting an expression, the function returns its value and the
+  -- call replaces it in place (no assignment around the call)
+  local is_expression = get_selected_expression(nested_lang_tree, lang, selected_range, opts.range_type) ~= nil
+  local call_return_values = return_values
+  if is_expression then
+    -- A charwise selection starts mid-line, so dedent the following lines by
+    -- the indentation of the line the expression starts on
+    local start_line = api.nvim_buf_get_lines(in_buf, selected_range.start_row, selected_range.start_row + 1, true)[1]
+    local base_indent = start_line:match "^%s*"
+    local expression = iter(ipairs(lines))
+      :map(function(i, line)
+        if i > 1 and vim.startswith(line, base_indent) then return line:sub(#base_indent + 1) end
+        return line
+      end)
+      :join "\n"
+    return_values = { { identifier = expression } }
+    call_return_values = {}
+    body = get_return_statement({ return_values = return_values }):gsub("^%s+", "")
+  elseif #return_values > 0 then
     -- TODO: instead, create two statements: one to declare all variables
     -- declared inside on the body of the function and also returned, a second
     -- one to call the function **without** declaring any of the variables,
@@ -640,11 +716,17 @@ local function extract_func(opts)
   local function_call = get_function_call {
     args = args,
     name = fn_name,
-    return_values = return_values,
+    return_values = call_return_values,
     method = input_fn.method,
     struct_var_name = input_fn.struct_var_name,
   }
-  function_call = indent(expandtab, body_indent, function_call)
+  if is_expression then
+    -- `function_call` generates a statement, drop its statement-only parts
+    function_call = function_call:gsub(";%s*$", "")
+    if lang == "vim" then function_call = function_call:gsub("^call ", "") end
+  else
+    function_call = indent(expandtab, body_indent, function_call)
+  end
 
   ---@type {[integer]: refactor.TextEdit[]}
   local text_edits_by_buf = {}
@@ -701,6 +783,7 @@ M.extract_func = function(range_type, config)
       in_buf = buf,
       out_buf = buf,
       selected_range = selected_range,
+      range_type = range_type,
       lines = lines,
       fn_name = fn_name,
       config = config,
@@ -743,6 +826,7 @@ M.extract_func_to_file = function(range_type, config)
       in_buf = buf,
       out_buf = out_buf,
       selected_range = selected_range,
+      range_type = range_type,
       lines = lines,
       fn_name = fn_name,
       config = config,

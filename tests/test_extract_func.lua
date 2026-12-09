@@ -127,6 +127,35 @@ T["lua"]["to existing file"] = function()
   eq(get_lines(), vim.split(expected_output_lines, "\n"))
 end
 
+local map_visual_extract_func = function()
+  child.lua [[
+vim.keymap.set("x", "<leader>ae", function()
+  return require("refactoring").extract_func()
+end, { expr = true })
+]]
+end
+
+T["lua"]["returns extracted expression"] = function()
+  child.cmd "edit tmp.lua"
+  validate(
+    [[
+local function foo(a, b)
+  return math.max(a, b) + 1
+end]],
+    { 2, 9 },
+    [[
+local function bar(a, b)
+  return math.max(a, b) + 1
+end
+
+local function foo(a, b)
+  return bar(a, b)
+end]],
+    " ae$",
+    "bar<cr>"
+  )
+end
+
 T["java"] = MiniTest.new_set {
   hooks = {
     pre_case = function()
@@ -254,6 +283,74 @@ T["python"]["works"] = function()
   validate(lines, { 18, 8 }, expected_lines, " aeip", "bar<cr>")
 end
 
+T["python"]["returns extracted expression"] = function()
+  child.cmd "edit tmp.py"
+  validate(
+    [[
+def foo(a, b):
+    return len(str(a + b))]],
+    { 2, 11 },
+    [[
+def bar(a, b):
+    return len(str(a + b))
+
+def foo(a, b):
+    return bar(a, b)]],
+    " ae$",
+    "bar<cr>"
+  )
+end
+
+T["python"]["returns extracted multiline expression"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [[
+def foo(a, b):
+    return max(
+        a,
+        b,
+    )]],
+    { 2, 11 },
+    [[
+def bar(a, b):
+    return max(
+        a,
+        b,
+    )
+
+def foo(a, b):
+    return bar(a, b)]],
+    "v3j$",
+    " ae",
+    "bar<cr>"
+  )
+end
+
+T["python"]["does not return charwise selected assignment"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [[
+def foo(a, b):
+    x = a + b
+    return x]],
+    { 2, 4 },
+    [[
+def bar(a, b):
+    x = a + b
+
+    return x
+
+def foo(a, b):
+    x = bar(a, b)
+    return x]],
+    "v$",
+    " ae",
+    "bar<cr>"
+  )
+end
+
 T["ruby"] = MiniTest.new_set {
   hooks = {
     pre_case = function()
@@ -312,6 +409,42 @@ T["rust"]["works"] = function()
   local expected_lines = read_file "./tests/files/extract_func_works_after.rs"
   child.cmd "edit tmp.rs"
   validate(lines, { 10, 0 }, expected_lines, " aeip", "bar<cr>")
+end
+
+T["javascript"] = MiniTest.new_set {
+  hooks = {
+    pre_case = function()
+      child.lua [[
+vim.api.nvim_create_autocmd('Filetype', {
+  pattern = 'javascript',
+  command = 'setlocal expandtab shiftwidth=2'
+})
+]]
+    end,
+  },
+}
+
+T["javascript"]["returns extracted expression without semicolon"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.js"
+  validate(
+    [[
+function foo(a, b) {
+  return Math.max(a, b) + 1;
+}]],
+    { 2, 9 },
+    [[
+function bar(a, b){
+  return Math.max(a, b);
+}
+
+function foo(a, b) {
+  return bar(a, b) + 1;
+}]],
+    "v13l",
+    " ae",
+    "bar<cr>"
+  )
 end
 
 return T
