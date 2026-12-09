@@ -212,6 +212,10 @@ end
 ---@field type string|{identifier: string}|vim.NIL|nil
 ---@field reference_type 'read'|'write'
 ---@field declaration boolean
+---Declares the variable for its whole scope, even code before it (e.g. the
+---`for x in xs` clause of a Python comprehension, which comes after the
+---expression using `x`)
+---@field scope_declaration boolean?
 ---@field field boolean
 ---@field function_call_identifier boolean
 
@@ -584,7 +588,7 @@ local function extract_func(opts)
         end
 
         local node_range = range(in_buf, r.identifier:range())
-        return node_range < selected_range and is_in_scope
+        return (node_range < selected_range or r.scope_declaration == true) and is_in_scope
       end
     )
     :map(reference_to_text)

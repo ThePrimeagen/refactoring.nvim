@@ -87,3 +87,23 @@
   name: (_) @reference.identifier
   (#set! reference_type write)
   (#set! declaration))
+
+; [f(x) for x in xs]: `x` is declared for the whole comprehension, including
+; the expression before the `for` clause
+(for_in_clause
+  left: (identifier) @reference.identifier
+  (#set! reference_type write)
+  (#set! declaration)
+  (#set! scope_declaration))
+
+; {k: v for k, v in d.items()}
+(for_in_clause
+  left: (_
+    (identifier) @reference.identifier)
+  (#set! reference_type write)
+  (#set! declaration)
+  (#set! scope_declaration))
+
+(for_in_clause
+  right: (identifier) @reference.identifier
+  (#set! reference_type read))

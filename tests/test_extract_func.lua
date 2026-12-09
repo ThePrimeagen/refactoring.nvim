@@ -351,6 +351,106 @@ def foo(a, b):
   )
 end
 
+T["python"]["passes generator expression variables"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [=[
+def foo(xs):
+    return sum(len(str(x)) for x in xs)]=],
+    { 2, 15 },
+    [=[
+def bar(x):
+    return len(str(x))
+
+def foo(xs):
+    return sum(bar(x) for x in xs)]=],
+    "v10l",
+    " ae",
+    "bar<cr>"
+  )
+end
+
+T["python"]["passes list comprehension variables"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [=[
+def foo(xs, n):
+    return [x * n for x in xs]]=],
+    { 2, 12 },
+    [=[
+def bar(x, n):
+    return x * n
+
+def foo(xs, n):
+    return [bar(x, n) for x in xs]]=],
+    "v4l",
+    " ae",
+    "bar<cr>"
+  )
+end
+
+T["python"]["passes dict comprehension pattern variables"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [=[
+def foo(d):
+    return {k: str(v) for k, v in d.items()}]=],
+    { 2, 15 },
+    [=[
+def bar(v):
+    return str(v)
+
+def foo(d):
+    return {k: bar(v) for k, v in d.items()}]=],
+    "v5l",
+    " ae",
+    "bar<cr>"
+  )
+end
+
+T["python"]["passes variables of nested for clauses"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [=[
+def foo(xs, ys):
+    return [x * y for x in xs for y in ys]]=],
+    { 2, 12 },
+    [=[
+def bar(x, y):
+    return x * y
+
+def foo(xs, ys):
+    return [bar(x, y) for x in xs for y in ys]]=],
+    "v4l",
+    " ae",
+    "bar<cr>"
+  )
+end
+
+T["python"]["does not pass variables declared in the selected comprehension"] = function()
+  map_visual_extract_func()
+  child.cmd "edit tmp.py"
+  validate(
+    [=[
+def foo(xs):
+    return [len(x) for x in xs]]=],
+    { 2, 11 },
+    [=[
+def bar(xs):
+    return [len(x) for x in xs]
+
+def foo(xs):
+    return bar(xs)]=],
+    "v19l",
+    " ae",
+    "bar<cr>"
+  )
+end
+
 T["ruby"] = MiniTest.new_set {
   hooks = {
     pre_case = function()
