@@ -158,6 +158,38 @@ T["python"]["comparison operator"] = function()
   validate(lines, { 2, 4 }, expected_lines)
 end
 
+T["python"]["works from a reference"] = function()
+  local lines = read_file "./tests/files/inline_var_comparison_operator_before.py"
+  local expected_lines = read_file "./tests/files/inline_var_comparison_operator_after.py"
+
+  child.cmd "edit tmp.py"
+  validate(lines, { 3, 7 }, expected_lines)
+end
+
+T["python"]["does not delete declaration without references"] = function()
+  local lines = [[
+def foo():
+    unused = 1
+    return 2]]
+
+  child.cmd "edit tmp.py"
+  set_lines(lines)
+  set_cursor(2, 4)
+  child.lua [[vim.notify = function(msg) vim.g.notified = msg end]]
+  child.lua [[vim.wait(60 * 1000, function()
+    local client = vim.lsp.get_clients({ bufnr = 0 })[1]
+    if not client then return false end
+    local params = vim.lsp.util.make_position_params(0, client.offset_encoding)
+    params.context = { includeDeclaration = true }
+    local result = client:request_sync("textDocument/references", params)
+    return result ~= nil and result.result ~= nil and #result.result > 0
+  end)]]
+  child.type_keys " ai"
+  child.lua [[vim.wait(1000, function() return vim.g.notified ~= nil end)]]
+  eq(get_lines(), vim.split(lines, "\n"))
+  eq(child.g.notified, "Couldn't find any references to inline")
+end
+
 T["kotlin"] = MiniTest.new_set {
   hooks = {
     pre_case = function()

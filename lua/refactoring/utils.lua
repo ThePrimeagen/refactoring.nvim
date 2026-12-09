@@ -112,8 +112,12 @@ local cached_references ---@type vim.quickfix.entry[]|nil
 M.get_lsp_references = async.wrap(2, function(is_preview, cb)
   if cached_references then return cb(cached_references) end
 
+  -- NOTE: some servers (e.g. pyright) treat the symbol under the cursor as
+  -- "the declaration" and leave it out when `includeDeclaration = false`, so a
+  -- request from a usage would miss that usage. Callers filter out the
+  -- definition themselves
   lsp.buf.references({
-    includeDeclaration = false,
+    includeDeclaration = true,
   }, {
     on_list = function(args)
       if is_preview then cached_references = args.items end

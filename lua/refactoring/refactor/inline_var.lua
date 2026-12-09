@@ -288,6 +288,13 @@ function M.inline_var(_, config)
       )
       :totable()
 
+    if #processed_references == 0 then
+      -- Inlining would only delete the declaration, leaving any usage that
+      -- wasn't found undefined
+      vim.notify("Couldn't find any references to inline", vim.log.levels.ERROR, { title = "refactoring.nvim" })
+      return
+    end
+
     local declaration_node = definition.declaration
     local identifier_node = definition.identifier
     local value_node = definition.value
