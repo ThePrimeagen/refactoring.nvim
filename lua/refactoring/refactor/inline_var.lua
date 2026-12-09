@@ -16,6 +16,56 @@ local M = {}
 ---@class refactor.inline_var.UserCodeGeneration
 ---@field group_expression? {[string]: nil|fun(opts: refactor.inline_var.code_generation.group_expression.Opts): string}
 
+-- Lua patterns for node types that bind tighter than any operator, so they
+-- never need to be grouped when inlined: names, literals, calls, member and
+-- index access, already grouped expressions and collection literals. Unknown
+-- types are grouped, which is always safe
+local atomic_node_patterns = {
+  "^identifier$",
+  "_identifier$",
+  "literal",
+  "^string",
+  "^number$",
+  "^integer$",
+  "^float$",
+  "^true$",
+  "^false$",
+  "^nil$",
+  "^none$",
+  "^null$",
+  "call",
+  "invocation",
+  "^attribute$",
+  "member_expression$",
+  "field_expression$",
+  "field_access$",
+  "selector_expression$",
+  "subscript",
+  "index_expression$",
+  "element_access_expression$",
+  "parenthesized_expression$",
+  "^list$",
+  "^tuple$",
+  "^dictionary$",
+  "^set$",
+  "^array$",
+  "^table_constructor$",
+  "comprehension$",
+  "^generator_expression$",
+}
+
+---@param node TSNode
+---@return boolean
+local function is_atomic(node)
+  local type = node:type()
+  return iter(atomic_node_patterns):any(
+    ---@param pattern string
+    function(pattern)
+      return type:match(pattern) ~= nil
+    end
+  )
+end
+
 ---@param lsp_definition vim.quickfix.entry
 ---@param variables refactor.Variable[]
 ---@return nil|refactor.ProcessedVariable
@@ -293,7 +343,8 @@ function M.inline_var(_, config)
     local value_node = definition.value
 
     local value_text = ts.get_node_text(value_node, definition_buf)
-    local grouped_value_text = get_grouped_expression { expression = value_text }
+    local grouped_value_text = is_atomic(value_node) and value_text
+      or get_grouped_expression { expression = value_text }
 
     ---@type {[integer]: refactor.TextEdit[]}
     local text_edits_by_buf = {}
