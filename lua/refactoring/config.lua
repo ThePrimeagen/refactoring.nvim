@@ -901,28 +901,36 @@ extract_func_code_generation.function_call.tsx = extract_func_code_generation.fu
 extract_func_code_generation.return_statement.tsx = extract_func_code_generation.return_statement.javascript
 extract_func_code_generation.function_declaration.tsx = extract_func_code_generation.function_declaration.typescript
 
+local function inline_func_generator(lang)
+  -- Lazy load the specific langauje module
+  return function(opts)
+    local prepare = require("refactoring.refactor.inline_func_" .. lang)
+    return prepare(opts)
+  end
+end
+
 ---@type refactor.inline_func.CodeGeneration
 local inline_func_code_generation = {
-  assignment = {
-    lua = function(opts)
-      if #opts.left == 0 then return "" end
-
-      if #opts.left < #opts.right then
-        for _ = #opts.left + 1, #opts.right do
-          table.remove(opts.right)
-        end
-      elseif #opts.right < #opts.left then
-        for _ = #opts.right + 1, #opts.left do
-          table.insert(opts.right, "nil")
-        end
-      end
-
-      local left = table.concat(opts.left, ", ")
-      local right = table.concat(opts.right, ", ")
-      return ("local %s = %s"):format(left, right)
-    end,
+  prepare = {
+    lua = inline_func_generator "lua",
+    kotlin = inline_func_generator "kotlin",
   },
 }
+
+-- Adapt legacy assignment overrides before merging each configuration layer.
+-- An explicit prepare callback in the same layer takes precedence.
+local function with_inline_func_prepare(opts)
+  local assignments = vim.tbl_get(opts or {}, "refactor", "inline_func", "code_generation", "assignment")
+  if not assignments then return opts or {} end
+
+  local prepare = vim.tbl_map(function(assignment)
+    return function(context)
+      local default = require "refactoring.refactor.inline_func_default"
+      return default(context, assignment)
+    end
+  end, assignments)
+  return vim.tbl_deep_extend("keep", opts, { refactor = { inline_func = { code_generation = { prepare = prepare } } } })
+end
 
 ---@type refactor.print_var.CodeGeneration
 local print_var_code_generation = {
@@ -1242,14 +1250,19 @@ local user_config = vim.deepcopy(default_config)
 
 ---@param opts? refactor.UserConfig
 function M.setup(opts)
-  user_config = vim.tbl_deep_extend("force", default_config, opts or {})
+  user_config = vim.tbl_deep_extend("force", default_config, with_inline_func_prepare(opts))
 end
 
 ---@param buf integer
 ---@param opts? refactor.UserConfig
 ---@return refactor.Config
 function M.get_config(buf, opts)
-  return vim.tbl_deep_extend("force", user_config, vim.b[buf].refactor_config or {}, opts or {})
+  return vim.tbl_deep_extend(
+    "force",
+    user_config,
+    with_inline_func_prepare(vim.b[buf].refactor_config),
+    with_inline_func_prepare(opts)
+  )
 end
 
 return M

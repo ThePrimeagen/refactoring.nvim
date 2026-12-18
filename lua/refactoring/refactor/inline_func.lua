@@ -11,11 +11,23 @@ local M = {}
 ---@field left string[]
 ---@field right string[]
 
+---@alias refactor.inline_func.Assignment fun(opts: refactor.inline_func.code_generation.assignment.Opts): string
+
+---@class refactor.inline_func.PrepareOpts
+---@field buf integer
+---@field function_ refactor.ProcessedFunction
+---@field all_references_matched boolean
+
+---@alias refactor.inline_func.GenerateCall fun(buf: integer, call: refactor.FunctionCall): string[]?, string?
+
+---@alias refactor.inline_func.Prepare fun(opts: refactor.inline_func.PrepareOpts): refactor.inline_func.GenerateCall?, string?
+
 ---@class refactor.inline_func.CodeGeneration
----@field assignment {[string]: nil|fun(opts: refactor.inline_func.code_generation.assignment.Opts): string}
+---@field prepare table<string, refactor.inline_func.Prepare>
 
 ---@class refactor.inline_func.UserCodeGeneration
----@field assignment? {[string]: nil|fun(opts: refactor.inline_func.code_generation.assignment.Opts): string}
+---@field prepare? table<string, refactor.inline_func.Prepare>
+---@field assignment? table<string, refactor.inline_func.Assignment>
 
 --As a side effect, loads all the buffers for all of the definitions and references
 ---@param definitions vim.quickfix.entry[]
@@ -157,12 +169,33 @@ end
 ---@field function_calls refactor.FunctionCall[]
 ---@field returns refactor.Return[]
 
+---@param buf integer
+---@param fn refactor.ProcessedFunction
+local function deletion_range(buf, fn)
+  local first, col, last, end_col = (fn.outside or fn["function"]):range()
+  if fn.comments then
+    first, col = fn.comments[1]:start()
+  end
+  -- Only remove whole lines if the declaration is on its own.
+  local prefix = api.nvim_buf_get_lines(buf, first, first + 1, true)[1]:sub(1, col)
+  local line, following = unpack(api.nvim_buf_get_lines(buf, last, last + 2, false))
+  if end_col == 0 or prefix:find "%S" or line:sub(end_col + 1):find "%S" then
+    return range(buf, first, col, last, end_col)
+  end
+
+  -- Include one blank separator. At EOF take it from above the declaration.
+  if following then return range(buf, first, 0, last + (following:find "%S" and 1 or 2), 0) end
+  if first == 0 then return range(buf, 0, 0, last, #line) end
+  local before = api.nvim_buf_get_lines(buf, math.max(0, first - 2), first, true)
+  if #before == 2 and not before[2]:find "%S" then return range(buf, first - 2, #before[1], last, #line) end
+  return range(buf, first - 1, #before[#before], last, #line)
+end
+
 ---@param config refactor.Config
 function M.inline_func(_, config)
   local apply_text_edits = require("refactoring.utils").apply_text_edits
   local code_gen_error = require("refactoring.utils").code_gen_error
   local select = require("refactoring.utils").select
-  local indent = require("refactoring.utils").indent
   local get_lsp_definitions = require("refactoring.utils").get_lsp_definitions
   local get_lsp_references = require("refactoring.utils").get_lsp_references
 
@@ -186,8 +219,8 @@ function M.inline_func(_, config)
   }
   local lang = nested_lang_tree:lang()
 
-  local get_assignment = code_generation.assignment[lang]
-  if not get_assignment then return code_gen_error("assignment", lang) end
+  local prepare = code_generation.prepare[lang]
+  if not prepare then return code_gen_error("prepare", lang) end
 
   local is_preview = opts.preview_ns ~= nil
   local task = async.run(function()
@@ -296,135 +329,31 @@ function M.inline_func(_, config)
       )
       :totable()
 
-    local body_start_row, body_start_col = function_.body[1]:start()
-    local body_end_row, body_end_col ---@type integer, integer
-    if not function_.returns or #function_.returns == 0 then
-      body_end_row, body_end_col = function_.body[#function_.body]:end_()
-    else
-      body_end_row, body_end_col = function_.returns[1]["return"]:start()
-    end
-    local body_range = range(in_buf, body_start_row, body_start_col, body_end_row, body_end_col)
-    local b_srow, b_scol, b_erow, b_ecol = body_range:to_extmark()
+    local generate_call, reason = prepare {
+      buf = in_buf,
+      function_ = function_,
+      all_references_matched = #lsp_references > 0 and #references_with_function_call == #lsp_references,
+    }
+    if not generate_call then return vim.notify(reason, vim.log.levels.WARN) end
 
-    local body_lines_without_return = api.nvim_buf_get_text(in_buf, b_srow, b_scol, b_erow, b_ecol, {})
-    -- NOTE: can't use `indent()` because first line may not have any indent because of treesitter
-    -- TODO: use `indent()` without the first line and then add the first line
-    local body_without_return = iter(body_lines_without_return)
-      :map(
-        ---@param line string
-        function(line)
-          local dedented = line:gsub("^(%s*)", "")
-          return dedented
-        end
-      )
-      :join "\n"
-    local args = function_.args
-      and iter(function_.args)
-        :map(
-          ---@param arg TSNode
-          function(arg)
-            return ts.get_node_text(arg, in_buf)
-          end
-        )
-        :totable()
-    local function_return_values = (function_.returns and function_.returns[1].values)
-      and iter(function_.returns[1].values)
-        :map(
-          ---@param return_value TSNode
-          function(return_value)
-            return ts.get_node_text(return_value, in_buf)
-          end
-        )
-        :totable()
+    -- Plan every replacement before changing any buffer.
+    local text_edits_by_buf = {} ---@type table<integer, refactor.TextEdit[]>
+    for _, ref in ipairs(references_with_function_call) do
+      local out_buf = vim.fn.bufadd(ref.reference.filename)
+      local call = ref.function_call
+      local lines, err = generate_call(out_buf, call)
+      if not lines then return vim.notify(err, vim.log.levels.WARN) end
 
-    ---@type {[integer]: refactor.TextEdit[]}
-    local text_edits_by_buf = {}
-    iter(references_with_function_call):each(
-      ---@param r refactor.inline_func.ReferenceWithFunctionCall
-      function(r)
-        local out_buf = vim.fn.bufadd(r.reference.filename)
-        local inlined_function_lines = {} ---@type string[]
-
-        if args or r.function_call.args then
-          local params = r.function_call.args
-              and iter(r.function_call.args)
-                :map(
-                  ---@param arg TSNode
-                  function(arg)
-                    return ts.get_node_text(arg, out_buf)
-                  end
-                )
-                :totable()
-            or {}
-          for i = #params, 1, -1 do
-            if args and args[i] == params[i] then
-              table.remove(args, i)
-              table.remove(params, i)
-            end
-          end
-          local args_assignment = get_assignment {
-            left = args or {},
-            right = params or {},
-          }
-          vim.list_extend(inlined_function_lines, vim.split(args_assignment, "\n"))
-        end
-
-        local fc_range = range(in_buf, (r.function_call.outside or r.function_call.function_call):range())
-        local fc_start_row, _, fc_end_row = fc_range:to_extmark()
-        local function_call = table.concat(api.nvim_buf_get_lines(out_buf, fc_start_row, fc_end_row, true), "\n")
-
-        local _, indent_amount = indent(vim.bo[out_buf].expandtab, 0, function_call)
-        local indented_body_without_return = indent(vim.bo[out_buf].expandtab, indent_amount, body_without_return)
-        vim.list_extend(inlined_function_lines, vim.split(indented_body_without_return, "\n"))
-
-        if function_return_values or r.function_call.return_values then
-          local function_call_return_values = r.function_call.return_values
-              and iter(r.function_call.return_values)
-                :map(
-                  ---@param return_value TSNode
-                  function(return_value)
-                    return ts.get_node_text(return_value, out_buf)
-                  end
-                )
-                :totable()
-            or {}
-          for i = #function_call_return_values, 1, -1 do
-            if function_return_values and function_return_values[i] == function_call_return_values[i] then
-              table.remove(function_return_values, i)
-              table.remove(function_call_return_values, i)
-            end
-          end
-          local return_values_assignment = get_assignment {
-            left = function_call_return_values or {},
-            right = function_return_values or {},
-          }
-          vim.list_extend(inlined_function_lines, vim.split(return_values_assignment, "\n"))
-        end
-
-        text_edits_by_buf[out_buf] = text_edits_by_buf[out_buf] or {}
-        table.insert(text_edits_by_buf[out_buf], {
-          range = fc_range,
-          lines = inlined_function_lines,
-        })
-      end
-    )
-
-    local srow, scol, erow, ecol = (function_.outside or function_["function"]):range()
-    -- NOTE: deletes whole line instead of leaving an empty line
-    if ecol > 0 and ecol == #api.nvim_buf_get_lines(0, erow, erow + 1, true)[1] then
-      erow = erow + 1
-      ecol = 0
-    end
-    local function_range = range(in_buf, srow, scol, erow, ecol)
-    if function_.comments then
-      local highest_comment_range = range(in_buf, function_.comments[1]:range())
-      function_range.start_row, function_range.start_col =
-        highest_comment_range.start_row, highest_comment_range.start_col
+      text_edits_by_buf[out_buf] = text_edits_by_buf[out_buf] or {}
+      table.insert(text_edits_by_buf[out_buf], {
+        range = range(out_buf, (call.outside or call.function_call):range()),
+        lines = lines,
+      })
     end
 
     text_edits_by_buf[in_buf] = text_edits_by_buf[in_buf] or {}
     table.insert(text_edits_by_buf[in_buf], {
-      range = function_range,
+      range = deletion_range(in_buf, function_),
       lines = {},
     })
 
