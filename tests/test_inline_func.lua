@@ -33,11 +33,8 @@ local set_cursor = function(row, col)
   child.api.nvim_win_set_cursor(0, { row, col })
 end
 
----@param lines string
 ---@param cursor {[1]: integer, [2]: integer}
----@param expected_lines string
-local function validate(lines, cursor, expected_lines)
-  set_lines(lines)
+local function inline_at(cursor)
   set_cursor(cursor[1], cursor[2])
   child.lua [[vim.b.prev_changedtick = vim.b.changedtick]]
   child.lua [[vim.wait(60 * 1000, function()
@@ -54,6 +51,14 @@ local function validate(lines, cursor, expected_lines)
   end)]]
   child.type_keys " aI"
   child.lua [[vim.wait(1000, function() return vim.b.changedtick ~= vim.b.prev_changedtick end)]]
+end
+
+---@param lines string
+---@param cursor {[1]: integer, [2]: integer}
+---@param expected_lines string
+local function validate(lines, cursor, expected_lines)
+  set_lines(lines)
+  inline_at(cursor)
   eq(get_lines(), vim.split(expected_lines, "\n"))
 end
 
@@ -82,6 +87,16 @@ vim.api.nvim_create_autocmd('Filetype', {
   },
 }
 
+T["lua"]["accepts legacy assignment overrides"] = function()
+  child.lua [[
+    local config = require "refactoring.config"
+    local function assignment(opts) return ("local %s = (%s)"):format(opts.left[1], opts.right[1]) end
+    config.setup { refactor = { inline_func = { code_generation = { assignment = { lua = assignment } } } } }
+  ]]
+  child.cmd "edit tmp.lua"
+  validate("local function f(x)\n  print(x)\nend\nlocal a = 1\nf(a)", { 1, 15 }, "local a = 1\nlocal x = (a)\nprint(x)")
+end
+
 T["lua"]["works"] = function()
   local lines = read_file "./tests/files/inline_func_works_before.lua"
   local expected_lines = read_file "./tests/files/inline_func_works_after.lua"
@@ -103,6 +118,18 @@ T["lua"]["removes redundant assignments"] = function()
 
   child.cmd "edit tmp.lua"
   validate(lines, { 1, 15 }, expected_lines)
+end
+
+T["kotlin"] = MiniTest.new_set()
+
+T["kotlin"]["inlines block-bodied and expression-bodied functions"] = function()
+  local lines = read_file "./tests/files/inline_func_works_before.kt"
+  local expected_lines = read_file "./tests/files/inline_func_works_after.kt"
+  child.cmd "edit tests/files/kotlin_project/tmp.kt"
+  set_lines(lines)
+  inline_at { 13, 4 } -- add, from the declaration
+  inline_at { 7, 18 } -- square, from a call
+  eq(get_lines(), vim.split(expected_lines, "\n"))
 end
 
 return T
