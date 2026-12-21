@@ -904,6 +904,16 @@ extract_func_code_generation.function_declaration.tsx = extract_func_code_genera
 ---@type refactor.inline_func.CodeGeneration
 local inline_func_code_generation = {
   assignment = {
+    kotlin = function(opts)
+      if #opts.left == 0 then return table.concat(opts.right, "\n") end
+      assert(#opts.left == #opts.right, "Expected one value per Kotlin binding")
+
+      local lines = {}
+      for i, name in ipairs(opts.left) do
+        lines[i] = ("val %s = %s"):format(name, opts.right[i])
+      end
+      return table.concat(lines, "\n")
+    end,
     lua = function(opts)
       if #opts.left == 0 then return "" end
 

@@ -105,4 +105,14 @@ T["lua"]["removes redundant assignments"] = function()
   validate(lines, { 1, 15 }, expected_lines)
 end
 
+T["kotlin"] = MiniTest.new_set()
+
+T["kotlin"]["inlines arguments and preserves the result type"] = function()
+  local lines = read_file "./tests/files/inline_func_works_before.kt"
+  local expected_lines = read_file "./tests/files/inline_func_works_after.kt"
+
+  child.cmd "edit tests/files/kotlin_project/tmp.kt"
+  validate(lines, { 1, 4 }, expected_lines)
+end
+
 return T
