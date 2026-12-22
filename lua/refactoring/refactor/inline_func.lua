@@ -306,18 +306,12 @@ function M.inline_func(_, config)
     local body_range = range(in_buf, body_start_row, body_start_col, body_end_row, body_end_col)
     local b_srow, b_scol, b_erow, b_ecol = body_range:to_extmark()
 
-    local body_lines_without_return = api.nvim_buf_get_text(in_buf, b_srow, b_scol, b_erow, b_ecol, {})
-    -- NOTE: can't use `indent()` because first line may not have any indent because of treesitter
-    -- TODO: use `indent()` without the first line and then add the first line
-    local body_without_return = iter(body_lines_without_return)
-      :map(
-        ---@param line string
-        function(line)
-          local dedented = line:gsub("^(%s*)", "")
-          return dedented
-        end
-      )
-      :join "\n"
+    local body_lines = api.nvim_buf_get_text(in_buf, b_srow, b_scol, b_erow, b_ecol, {})
+    -- Restore the indentation excluded by Tree-sitter before dedenting the whole body.
+    local body_indent = api.nvim_buf_get_lines(in_buf, b_srow, b_srow + 1, true)[1]:match "^%s*"
+    local body = indent(true, 0, body_indent .. table.concat(body_lines, "\n"))
+    local body_lines_without_return = vim.split(body, "\n")
+
     local args = function_.args
       and iter(function_.args)
         :map(
@@ -369,13 +363,7 @@ function M.inline_func(_, config)
           vim.list_extend(inlined_function_lines, vim.split(args_assignment, "\n"))
         end
 
-        local fc_range = range(in_buf, (r.function_call.outside or r.function_call.function_call):range())
-        local fc_start_row, _, fc_end_row = fc_range:to_extmark()
-        local function_call = table.concat(api.nvim_buf_get_lines(out_buf, fc_start_row, fc_end_row, true), "\n")
-
-        local _, indent_amount = indent(vim.bo[out_buf].expandtab, 0, function_call)
-        local indented_body_without_return = indent(vim.bo[out_buf].expandtab, indent_amount, body_without_return)
-        vim.list_extend(inlined_function_lines, vim.split(indented_body_without_return, "\n"))
+        vim.list_extend(inlined_function_lines, body_lines_without_return)
 
         if function_return_values or r.function_call.return_values then
           local function_call_return_values = r.function_call.return_values
@@ -399,6 +387,15 @@ function M.inline_func(_, config)
             right = function_return_values or {},
           }
           vim.list_extend(inlined_function_lines, vim.split(return_values_assignment, "\n"))
+        end
+
+        local fc_range = range(out_buf, (r.function_call.outside or r.function_call.function_call):range())
+        local row = fc_range.start_row
+        local call_indent = api.nvim_buf_get_lines(out_buf, row, row + 1, true)[1]:match "^%s*"
+        -- nvim_buf_set_text preserves the indentation before the first line.
+        for i = 2, #inlined_function_lines do
+          local line = inlined_function_lines[i]
+          if line ~= "" then inlined_function_lines[i] = call_indent .. line end
         end
 
         text_edits_by_buf[out_buf] = text_edits_by_buf[out_buf] or {}
