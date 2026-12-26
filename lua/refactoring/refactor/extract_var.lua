@@ -159,13 +159,13 @@ function M.extract_var(range_type, config)
                 function(n)
                   local node_range = range(buf, n:range())
                   -- NOTE: when extracting a function into a variable, this allows ignoring itself as `smallest_common_scope_with_node`
-                  local is_same_range = not (
+                  local is_same_range = (
                     scope_range.start_row == node_range.start_row
                     and scope_range.start_col == node_range.start_col
                     and scope_range.end_row == node_range.end_row
                     and scope_range.end_col == node_range.end_col
                   )
-                  return scope_range:has(node_range) and is_same_range
+                  return scope_range:has(node_range) and not is_same_range
                 end
               )
             end
