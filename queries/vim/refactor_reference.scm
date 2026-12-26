@@ -7,44 +7,26 @@
     (identifier) @reference.identifier)
   (#set! declaration))
 
-(unlet_statement
-  (identifier) @reference.identifier
-  (#set! reference_type read))
-
-(unlet_statement
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
-  (#set! reference_type read)
-  (#set! field))
-
 (let_statement
   (identifier) @reference.identifier
   (#set! reference_type write)
   (#set! declaration))
 
 (let_statement
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  (scoped_identifier) @reference.identifier
   (#set! reference_type write)
   (#set! declaration)
   (#set! field))
 
 (let_statement
-  (list_assignment
+  (list
     (identifier) @reference.identifier)
   (#set! reference_type write)
   (#set! declaration))
 
 (let_statement
-  (list_assignment
-    [
-      (scoped_identifier)
-      (argument)
-    ] @reference.identifier)
+  (list
+    (scoped_identifier) @reference.identifier)
   (#set! reference_type write)
   (#set! declaration)
   (#set! field))
@@ -54,10 +36,7 @@
   (#set! reference_type read))
 
 (binary_operation
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -66,10 +45,7 @@
   (#set! reference_type read))
 
 (unary_operation
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -78,22 +54,7 @@
   (#set! reference_type read))
 
 (if_statement
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
-  (#set! reference_type read)
-  (#set! field))
-
-(return_statement
-  (identifier) @reference.identifier
-  (#set! reference_type read))
-
-(return_statement
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -103,10 +64,7 @@
   (#set! function_call_identifier))
 
 (call_expression
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! function_call_identifier)
   (#set! field))
@@ -116,22 +74,16 @@
   (#set! reference_type read))
 
 (field_expression
-  value: [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  value: (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
-(dictionnary_entry
+(dictionary_entry
   (identifier) @reference.identifier
   (#set! reference_type read))
 
-(dictionnary_entry
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+(dictionary_entry
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -140,10 +92,7 @@
   (#set! reference_type read))
 
 (index_expression
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -153,23 +102,17 @@
   (#set! declaration))
 
 (for_loop
-  variable: [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  variable: (scoped_identifier) @reference.identifier
   (#set! reference_type write)
   (#set! declaration)
   (#set! field))
 
 (for_loop
-  iter: (identifier) @reference.identifier
+  iterable: (identifier) @reference.identifier
   (#set! reference_type read))
 
 (for_loop
-  iter: [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  iterable: (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -178,34 +121,16 @@
   (#set! reference_type read))
 
 (while_loop
-  condition: [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  condition: (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
-(echo_statement
+(command
   (identifier) @reference.identifier
   (#set! reference_type read))
 
-(echo_statement
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
-  (#set! reference_type read)
-  (#set! field))
-
-(echomsg_statement
-  (identifier) @reference.identifier
-  (#set! reference_type read))
-
-(echomsg_statement
-  [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+(command
+  (scoped_identifier) @reference.identifier
   (#set! reference_type read)
   (#set! field))
 
@@ -214,9 +139,6 @@
   (#set! declaration))
 
 (function_declaration
-  name: [
-    (scoped_identifier)
-    (argument)
-  ] @reference.identifier
+  name: (scoped_identifier) @reference.identifier
   (#set! declaration)
   (#set! field))
