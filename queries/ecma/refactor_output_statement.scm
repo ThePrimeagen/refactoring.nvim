@@ -4,7 +4,6 @@
   (debugger_statement)
   (lexical_declaration)
   (variable_declaration)
-  (export_statement)
   (expression_statement)
   (import_statement)
   (labeled_statement)
@@ -15,6 +14,23 @@
   (with_statement)
 ] @output_statement
   (#not-has-parent? @output_statement export_statement if_statement for_statement))
+
+(export_statement
+  declaration: (lexical_declaration)) @output_statement
+
+(export_statement
+  declaration: (function_declaration
+    body: (statement_block
+      .
+      (_)? @output_statement.inside))) @output_statement
+
+(export_statement
+  declaration: (class_declaration
+    (class_body
+      (method_definition
+        body: (statement_block
+          .
+          (_)? @output_statement.inside))))) @output_statement
 
 (arrow_function
   body: (statement_block
