@@ -133,6 +133,19 @@ T["lua"]["works for extracting a function into a variable"] = function()
   validate(lines, { 2, 8 }, expected_lines, "vjj av", "foo<cr>")
 end
 
+T["lua"]["does not pollute or clobber global _G.aux"] = function()
+  local lines = read_file "./tests/files/extract_var_works_before.lua"
+  local expected_lines = read_file "./tests/files/extract_var_works_after.lua"
+  child.cmd "edit tmp.lua"
+  eq(child.lua_get "_G.aux", vim.NIL)
+  validate(lines, { 2, 0 }, expected_lines, " avi)", "foo<cr>")
+  eq(child.lua_get "_G.aux", vim.NIL)
+
+  child.lua '_G.aux = "user"'
+  validate(lines, { 2, 0 }, expected_lines, " avi)", "foo<cr>")
+  eq(child.lua_get "_G.aux", "user")
+end
+
 T["javascript"] = MiniTest.new_set {
   hooks = {
     pre_case = function()
