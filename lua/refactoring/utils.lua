@@ -132,47 +132,306 @@ end)
 
 -- TODO: maybe move all scope/reference related functions into a diferent file
 
----@param buf integer
----@param scopes refactor.Scope[]
----@param inner_range vim.Range
----@return refactor.Scope|nil
-local function smaller_containing_scope(buf, scopes, inner_range)
-  ---@type {si: refactor.Scope, s: TSNode}|nil
-  local declaration_scope = iter(scopes)
-    :map(
-      ---@param si refactor.Scope
-      function(si)
-        ---@type TSNode|nil
-        local scope = iter(si.scope):find(
-          ---@param s TSNode
-          function(s)
-            local scope_range = range(buf, s:range())
-            return scope_range:has(inner_range)
-          end
-        )
-        return si, scope
-      end
-    )
-    :filter(
-      ---@param s TSNode|nil
-      function(_, s)
-        return s ~= nil
-      end
-    )
-    :fold(
-      nil,
-      ---@param acc nil|{si: refactor.Scope, s: TSNode}
-      ---@param si refactor.Scope
-      ---@param s TSNode
-      function(acc, si, s)
-        if not acc then return { si = si, s = s } end
-        if s:byte_length() < acc.s:byte_length() then return { si = si, s = s } end
-        return acc
-      end
-    )
-  if not declaration_scope then return end
+---@param r1 integer
+---@param c1 integer
+---@param r2 integer
+---@param c2 integer
+---@return integer
+local function cmp_pos(r1, c1, r2, c2)
+  if r1 ~= r2 then return r1 > r2 and 1 or -1 end
+  if c1 ~= c2 then return c1 > c2 and 1 or -1 end
+  return 0
+end
 
-  return declaration_scope.si
+---@param osr integer
+---@param osc integer
+---@param oer integer
+---@param oec integer
+---@param pr integer
+---@param pc integer
+---@return boolean
+local function range_has_pos(osr, osc, oer, oec, pr, pc)
+  return cmp_pos(osr, osc, pr, pc) ~= 1 and cmp_pos(oer, oec, pr, pc) ~= -1
+end
+
+---@param osr integer
+---@param osc integer
+---@param oer integer
+---@param oec integer
+---@param isr integer
+---@param isc integer
+---@param ier integer
+---@param iec integer
+---@return boolean
+local function range_has_range(osr, osc, oer, oec, isr, isc, ier, iec)
+  if cmp_pos(osr, osc, oer, oec) ~= -1 then return false end
+  if cmp_pos(isr, isc, ier, iec) ~= -1 then
+    if cmp_pos(osr, osc, ier, iec) ~= -1 or cmp_pos(oer, oec, isr, isc) ~= 1 then return false end
+  end
+  return cmp_pos(osr, osc, isr, isc) ~= 1 and cmp_pos(oer, oec, ier, iec) ~= -1
+end
+
+---@param ssr integer
+---@param ssc integer
+---@param ser integer
+---@param sec integer
+---@param rsr integer
+---@param rsc integer
+---@param rer integer
+---@param rec integer
+---@return boolean
+local function scope_overlaps_range(ssr, ssc, ser, sec, rsr, rsc, rer, rec)
+  return range_has_pos(ssr, ssc, ser, sec, rsr, rsc)
+    or range_has_pos(ssr, ssc, ser, sec, rer, rec)
+    or range_has_range(rsr, rsc, rer, rec, ssr, ssc, ser, sec)
+end
+
+---@param rows integer[]
+---@param cols integer[]
+---@param n integer
+---@param qrow integer
+---@param qcol integer
+---@return integer
+local function lower_bound_pos(rows, cols, n, qrow, qcol)
+  local lo = 1
+  local hi = n + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) * 0.5)
+    local r = rows[mid]
+    if r < qrow or (r == qrow and cols[mid] < qcol) then
+      lo = mid + 1
+    else
+      hi = mid
+    end
+  end
+  return lo
+end
+
+---@param rows integer[]
+---@param cols integer[]
+---@param n integer
+---@param qrow integer
+---@param qcol integer
+---@return integer
+local function upper_bound_pos(rows, cols, n, qrow, qcol)
+  local lo = 1
+  local hi = n + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) * 0.5)
+    local r = rows[mid]
+    if r < qrow or (r == qrow and cols[mid] <= qcol) then
+      lo = mid + 1
+    else
+      hi = mid
+    end
+  end
+  return lo
+end
+
+---@class refactor.ScopeIndex
+---@field n integer
+---@field n_scopes integer
+---@field has_multi_node boolean
+---@field srow integer[]
+---@field scol integer[]
+---@field erow integer[]
+---@field ecol integer[]
+---@field byte_len integer[]
+---@field pmax_erow integer[]
+---@field pmax_ecol integer[]
+---@field scope refactor.Scope[]
+---@field scope_idx integer[]
+---@field node_idx integer[]
+---@field sort_row {[refactor.Scope]: integer}
+---@field sort_col {[refactor.Scope]: integer}
+---@field sort_col_plus_bytes {[refactor.Scope]: integer}
+
+---@type {[refactor.Scope[]]: refactor.ScopeIndex}
+local scope_index_cache = setmetatable({}, { __mode = "k" })
+
+---@param scopes refactor.Scope[]
+---@return refactor.ScopeIndex
+local function get_scope_index(scopes)
+  local n_scopes = #scopes
+  local cached = scope_index_cache[scopes]
+  if cached and cached.n_scopes == n_scopes then return cached end
+
+  local raw = {}
+  local sort_row = {}
+  local sort_col = {}
+  local sort_col_plus_bytes = {}
+  local has_multi_node = false
+  local count = 0
+
+  for scope_idx = 1, n_scopes do
+    local si = scopes[scope_idx]
+    local nodes = si.scope
+    if nodes and #nodes > 0 then
+      if #nodes > 1 then has_multi_node = true end
+      local sr, sc, sb = nodes[1]:start()
+      sort_row[si] = sr
+      sort_col[si] = sc
+      sort_col_plus_bytes[si] = sc + sb
+
+      for node_idx = 1, #nodes do
+        local s = nodes[node_idx]
+        local srow, scol, erow, ecol = s:range()
+        count = count + 1
+        raw[count] = {
+          scope = si,
+          scope_idx = scope_idx,
+          node_idx = node_idx,
+          srow = srow,
+          scol = scol,
+          erow = erow,
+          ecol = ecol,
+          byte_len = s:byte_length(),
+        }
+      end
+    end
+  end
+
+  table.sort(raw, function(a, b)
+    if a.srow ~= b.srow then return a.srow < b.srow end
+    if a.scol ~= b.scol then return a.scol < b.scol end
+    if a.scope_idx ~= b.scope_idx then return a.scope_idx < b.scope_idx end
+    return a.node_idx < b.node_idx
+  end)
+
+  local srow = {}
+  local scol = {}
+  local erow = {}
+  local ecol = {}
+  local byte_len = {}
+  local pmax_erow = {}
+  local pmax_ecol = {}
+  local scope = {}
+  local scope_idx = {}
+  local node_idx = {}
+
+  local max_er = -1
+  local max_ec = -1
+  for i = 1, count do
+    local e = raw[i]
+    srow[i] = e.srow
+    scol[i] = e.scol
+    erow[i] = e.erow
+    ecol[i] = e.ecol
+    byte_len[i] = e.byte_len
+    scope[i] = e.scope
+    scope_idx[i] = e.scope_idx
+    node_idx[i] = e.node_idx
+
+    if i == 1 or e.erow > max_er or (e.erow == max_er and e.ecol > max_ec) then
+      max_er = e.erow
+      max_ec = e.ecol
+    end
+    pmax_erow[i] = max_er
+    pmax_ecol[i] = max_ec
+  end
+
+  ---@type refactor.ScopeIndex
+  local index = {
+    n = count,
+    n_scopes = n_scopes,
+    has_multi_node = has_multi_node,
+    srow = srow,
+    scol = scol,
+    erow = erow,
+    ecol = ecol,
+    byte_len = byte_len,
+    pmax_erow = pmax_erow,
+    pmax_ecol = pmax_ecol,
+    scope = scope,
+    scope_idx = scope_idx,
+    node_idx = node_idx,
+    sort_row = sort_row,
+    sort_col = sort_col,
+    sort_col_plus_bytes = sort_col_plus_bytes,
+  }
+  scope_index_cache[scopes] = index
+  return index
+end
+
+---@param index refactor.ScopeIndex
+---@param isr integer
+---@param isc integer
+---@param ier integer
+---@param iec integer
+---@return refactor.Scope|nil
+local function smaller_containing_scope_indexed(index, isr, isc, ier, iec)
+  local n = index.n
+  if n == 0 then return nil end
+
+  local srow = index.srow
+  local scol = index.scol
+  local erow = index.erow
+  local ecol = index.ecol
+  local lo = lower_bound_pos(index.pmax_erow, index.pmax_ecol, n, ier, iec)
+  local hi = upper_bound_pos(srow, scol, n, isr, isc)
+  if lo >= hi then return nil end
+
+  local byte_len = index.byte_len
+  local scope = index.scope
+  local scope_idx = index.scope_idx
+
+  if not index.has_multi_node then
+    local best_scope = nil
+    local best_len = nil
+    local best_idx = nil
+    for i = lo, hi - 1 do
+      if range_has_range(srow[i], scol[i], erow[i], ecol[i], isr, isc, ier, iec) then
+        local len = byte_len[i]
+        local idx = scope_idx[i]
+        if not best_scope or len < best_len or (len == best_len and idx < best_idx) then
+          best_scope = scope[i]
+          best_len = len
+          best_idx = idx
+        end
+      end
+    end
+    return best_scope
+  end
+
+  local node_idx = index.node_idx
+  local matched_node_idx = {}
+  local matched_len = {}
+  local matched_scopes = {}
+  local matched_scope_idx = {}
+  local matched_count = 0
+
+  for i = lo, hi - 1 do
+    if range_has_range(srow[i], scol[i], erow[i], ecol[i], isr, isc, ier, iec) then
+      local si = scope[i]
+      local nidx = node_idx[i]
+      local prev_nidx = matched_node_idx[si]
+      if not prev_nidx then
+        matched_count = matched_count + 1
+        matched_scopes[matched_count] = si
+        matched_scope_idx[matched_count] = scope_idx[i]
+        matched_node_idx[si] = nidx
+        matched_len[si] = byte_len[i]
+      elseif nidx < prev_nidx then
+        matched_node_idx[si] = nidx
+        matched_len[si] = byte_len[i]
+      end
+    end
+  end
+
+  local best_scope = nil
+  local best_len = nil
+  local best_idx = nil
+  for i = 1, matched_count do
+    local si = matched_scopes[i]
+    local len = matched_len[si]
+    local idx = matched_scope_idx[i]
+    if not best_scope or len < best_len or (len == best_len and idx < best_idx) then
+      best_scope = si
+      best_len = len
+      best_idx = idx
+    end
+  end
+  return best_scope
 end
 
 ---@alias refactor.declarations_by_scope {[refactor.Scope]: {[string]: refactor.Reference[]}}
@@ -182,29 +441,30 @@ end
 ---@param buf integer
 ---@return refactor.declarations_by_scope
 function M.get_declarations_by_scope(references, scopes, buf)
-  local declarations_by_scope = iter(references)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        return r.declaration
-      end
-    )
-    :fold(
-      {},
-      ---@param acc refactor.declarations_by_scope
-      ---@param d refactor.Reference
-      function(acc, d)
-        local d_range = range(buf, d.identifier:range())
-        local scope = smaller_containing_scope(buf, scopes, d_range)
-        local identifier = ts.get_node_text(d.identifier, buf)
-        assert(scope)
-        acc[scope] = acc[scope] or {}
-        acc[scope][identifier] = acc[scope][identifier] or {}
-        table.insert(acc[scope][identifier], d)
+  local index = get_scope_index(scopes)
+  ---@type refactor.declarations_by_scope
+  local declarations_by_scope = {}
 
-        return acc
+  for i = 1, #references do
+    local d = references[i]
+    if d.declaration then
+      local d_srow, d_scol, d_erow, d_ecol = d.identifier:range()
+      local scope = smaller_containing_scope_indexed(index, d_srow, d_scol, d_erow, d_ecol)
+      local identifier = ts.get_node_text(d.identifier, buf)
+      assert(scope)
+      local scope_declarations = declarations_by_scope[scope]
+      if not scope_declarations then
+        scope_declarations = {}
+        declarations_by_scope[scope] = scope_declarations
       end
-    )
+      local identifier_declarations = scope_declarations[identifier]
+      if not identifier_declarations then
+        identifier_declarations = {}
+        scope_declarations[identifier] = identifier_declarations
+      end
+      table.insert(identifier_declarations, d)
+    end
+  end
 
   return declarations_by_scope
 end
@@ -215,18 +475,63 @@ end
 ---@param buf integer
 ---@return refactor.Scope|nil
 function M.get_declaration_scope(declarations_by_scope, all_scopes, reference, buf)
-  local reference_range = range(buf, reference.identifier:range())
-  local scopes_for_reference = M.scopes_for_range(buf, all_scopes, reference_range)
-  table.sort(scopes_for_reference, function(a, b)
-    local a_row, a_col, a_bytes = a.scope[1]:start()
-    local b_row, b_col, b_bytes = b.scope[1]:start()
-    if a_row ~= b_row then return a_row > b_row end
+  local rsr, rsc, rer, rec = reference.identifier:range()
+  local index = get_scope_index(all_scopes)
+  local n = index.n
+  if n == 0 then return nil end
 
-    return (a_col > b_col or a_col + a_bytes > b_col + b_bytes)
-  end)
+  local lo_r, lo_c, hi_r, hi_c = rsr, rsc, rer, rec
+  if cmp_pos(rsr, rsc, rer, rec) == 1 then lo_r, lo_c, hi_r, hi_c = rer, rec, rsr, rsc end
+
+  local srow = index.srow
+  local scol = index.scol
+  local erow = index.erow
+  local ecol = index.ecol
+  local lo = lower_bound_pos(index.pmax_erow, index.pmax_ecol, n, lo_r, lo_c)
+  local hi = upper_bound_pos(srow, scol, n, hi_r, hi_c)
+  if lo >= hi then return nil end
 
   local identifier = ts.get_node_text(reference.identifier, buf)
-  local reference_start = pos(buf, reference_range.start_row, reference_range.start_col)
+  local scope = index.scope
+  local has_multi_node = index.has_multi_node
+  local seen = has_multi_node and {} or nil
+  local scopes_for_reference = nil
+  local match_count = 0
+
+  for i = lo, hi - 1 do
+    if scope_overlaps_range(srow[i], scol[i], erow[i], ecol[i], rsr, rsc, rer, rec) then
+      local si = scope[i]
+      local scope_declarations = declarations_by_scope[si]
+      if scope_declarations and scope_declarations[identifier] then
+        if not seen or not seen[si] then
+          if seen then seen[si] = true end
+          match_count = match_count + 1
+          if not scopes_for_reference then
+            scopes_for_reference = { si }
+          else
+            scopes_for_reference[match_count] = si
+          end
+        end
+      end
+    end
+  end
+
+  if not scopes_for_reference then return nil end
+
+  if match_count > 1 then
+    local sort_row = index.sort_row
+    local sort_col = index.sort_col
+    local sort_col_plus_bytes = index.sort_col_plus_bytes
+    table.sort(scopes_for_reference, function(a, b)
+      local a_row = sort_row[a]
+      local b_row = sort_row[b]
+      if a_row ~= b_row then return a_row > b_row end
+
+      return (sort_col[a] > sort_col[b] or sort_col_plus_bytes[a] > sort_col_plus_bytes[b])
+    end)
+  end
+
+  local reference_start = pos(buf, rsr, rsc)
   return iter(scopes_for_reference):find(
     ---@param si refactor.Scope
     function(si)
@@ -282,24 +587,50 @@ end
 ---@param reference_range vim.Range
 ---@return refactor.Scope[]
 function M.scopes_for_range(buf, all_scopes, reference_range)
-  local reference_start = pos(buf, reference_range.start_row, reference_range.start_col)
-  local reference_end = pos(buf, reference_range.end_row, reference_range.end_col)
-  return iter(all_scopes)
-    :filter(
-      ---@param si refactor.Scope
-      function(si)
-        return iter(si.scope):any(
-          ---@param s TSNode
-          function(s)
-            local scope_range = range(buf, s:range())
-            return scope_range:has(reference_start)
-              or scope_range:has(reference_end)
-              or reference_range:has(scope_range)
-          end
-        )
+  local _ = buf
+  local index = get_scope_index(all_scopes)
+  local n = index.n
+  if n == 0 then return {} end
+
+  local rsr = reference_range.start_row
+  local rsc = reference_range.start_col
+  local rer = reference_range.end_row
+  local rec = reference_range.end_col
+  local lo_r, lo_c, hi_r, hi_c = rsr, rsc, rer, rec
+  if cmp_pos(rsr, rsc, rer, rec) == 1 then lo_r, lo_c, hi_r, hi_c = rer, rec, rsr, rsc end
+
+  local srow = index.srow
+  local scol = index.scol
+  local erow = index.erow
+  local ecol = index.ecol
+  local lo = lower_bound_pos(index.pmax_erow, index.pmax_ecol, n, lo_r, lo_c)
+  local hi = upper_bound_pos(srow, scol, n, hi_r, hi_c)
+  if lo >= hi then return {} end
+
+  local scope = index.scope
+  local scope_idx = index.scope_idx
+  local has_multi_node = index.has_multi_node
+  local seen = has_multi_node and {} or nil
+  local matched_indices = {}
+  local count = 0
+
+  for i = lo, hi - 1 do
+    if scope_overlaps_range(srow[i], scol[i], erow[i], ecol[i], rsr, rsc, rer, rec) then
+      local si = scope[i]
+      if not seen or not seen[si] then
+        if seen then seen[si] = true end
+        count = count + 1
+        matched_indices[count] = scope_idx[i]
       end
-    )
-    :totable()
+    end
+  end
+
+  if count > 1 then table.sort(matched_indices) end
+  local result = {}
+  for i = 1, count do
+    result[i] = all_scopes[matched_indices[i]]
+  end
+  return result
 end
 
 ---@param buf integer

@@ -227,6 +227,77 @@ end
 ---@field fn_name string
 ---@field config refactor.Config
 
+---@param r1 integer
+---@param c1 integer
+---@param r2 integer
+---@param c2 integer
+---@return integer
+local function cmp_pos(r1, c1, r2, c2)
+  if r1 ~= r2 then return r1 > r2 and 1 or -1 end
+  if c1 ~= c2 then return c1 > c2 and 1 or -1 end
+  return 0
+end
+
+---@param buf integer
+---@param row integer
+---@param col integer
+---@return integer, integer
+local function to_inclusive_pos(buf, row, col)
+  if col > 0 then
+    return row, col - 1
+  elseif col == 0 and row > 0 then
+    local prev_row = row - 1
+    return prev_row, #api.nvim_buf_get_lines(buf, prev_row, prev_row + 1, true)[1]
+  end
+  return row, col
+end
+
+---@param buf integer
+---@param sr integer
+---@param sc integer
+---@param er integer
+---@param ec integer
+---@param target_sr integer
+---@param target_sc integer
+---@return boolean
+local function range_lt_start(buf, sr, sc, er, ec, target_sr, target_sc)
+  if cmp_pos(sr, sc, er, ec) ~= -1 then return cmp_pos(er, ec, target_sr, target_sc) ~= 1 end
+  local ier, iec = to_inclusive_pos(buf, er, ec)
+  return cmp_pos(ier, iec, target_sr, target_sc) == -1
+end
+
+---@param buf integer
+---@param sr integer
+---@param sc integer
+---@param er integer
+---@param ec integer
+---@param target_sr integer
+---@param target_sc integer
+---@return boolean
+local function range_le_start(buf, sr, sc, er, ec, target_sr, target_sc)
+  if cmp_pos(sr, sc, er, ec) ~= -1 then return cmp_pos(er, ec, target_sr, target_sc) ~= 1 end
+  local ier, iec = to_inclusive_pos(buf, er, ec)
+  return cmp_pos(ier, iec, target_sr, target_sc) ~= 1
+end
+
+---@param osr integer
+---@param osc integer
+---@param oer integer
+---@param oec integer
+---@param outer_empty boolean
+---@param isr integer
+---@param isc integer
+---@param ier integer
+---@param iec integer
+---@return boolean
+local function range_has_range(osr, osc, oer, oec, outer_empty, isr, isc, ier, iec)
+  if outer_empty then return false end
+  if cmp_pos(isr, isc, ier, iec) ~= -1 then
+    if cmp_pos(osr, osc, ier, iec) ~= -1 or cmp_pos(oer, oec, isr, isc) ~= 1 then return false end
+  end
+  return cmp_pos(osr, osc, isr, isc) ~= 1 and cmp_pos(oer, oec, ier, iec) ~= -1
+end
+
 ---@param opts refactor.extract_func.Opts
 local function extract_func(opts)
   local apply_text_edits = require("refactoring.utils").apply_text_edits
@@ -292,83 +363,76 @@ local function extract_func(opts)
   local scopes = get_scopes(in_buf, nested_lang_tree, scope_query)
 
   local scopes_for_selected_range = scopes_for_range(in_buf, scopes, selected_range)
+  ---@type {[refactor.Scope]: boolean}
+  local scopes_for_selected_range_set = {}
+  for i = 1, #scopes_for_selected_range do
+    scopes_for_selected_range_set[scopes_for_selected_range[i]] = true
+  end
 
-  local declarations = iter(references)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        return r.declaration
-      end
-    )
-    :totable()
+  local declarations = {}
+  local typed_references = {}
+  for i = 1, #references do
+    local r = references[i]
+    if r.declaration then declarations[#declarations + 1] = r end
+    if r.type ~= nil and r.type ~= vim.NIL then typed_references[#typed_references + 1] = r end
+  end
 
   local declarations_by_scope = get_declarations_by_scope(references, scopes, in_buf)
 
-  ---@type refactor.Reference[]
-  local typed_references = iter(references)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        return r.type ~= nil and r.type ~= vim.NIL
-      end
-    )
-    :totable()
-  table.sort(
-    typed_references,
-    ---@param a refactor.Reference
-    ---@param b refactor.Reference
-    function(a, b)
-      local a_range = range(in_buf, a.identifier:range())
-      local b_range = range(in_buf, b.identifier:range())
+  local sel_srow = selected_range.start_row
+  local sel_scol = selected_range.start_col
+  local sel_erow = selected_range.end_row
+  local sel_ecol = selected_range.end_col
+  local sel_empty = cmp_pos(sel_srow, sel_scol, sel_erow, sel_ecol) ~= -1
+  local sel_inc_erow, sel_inc_ecol = sel_erow, sel_ecol
+  if not sel_empty then sel_inc_erow, sel_inc_ecol = to_inclusive_pos(selected_range.buf, sel_erow, sel_ecol) end
+  local out_srow = output_range.start_row
+  local out_scol = output_range.start_col
 
-      return a_range < b_range
+  ---@type {[refactor.Reference]: string}
+  local ref_text_cache = {}
+  ---@param r refactor.Reference
+  ---@return string
+  local function get_ref_text(r)
+    local text = ref_text_cache[r]
+    if text == nil then
+      text = ts.get_node_text(r.identifier, in_buf)
+      ref_text_cache[r] = text
     end
-  )
-  local selected_end_pos = pos(selected_range.buf, selected_range.end_row, selected_range.end_col)
+    return text
+  end
+
+  if #typed_references > 1 then
+    table.sort(
+      typed_references,
+      ---@param a refactor.Reference
+      ---@param b refactor.Reference
+      function(a, b)
+        local a_range = range(in_buf, a.identifier:range())
+        local b_range = range(in_buf, b.identifier:range())
+
+        return a_range < b_range
+      end
+    )
+  end
+
   ---@type {[refactor.Scope]: {scope: refactor.Scope, types: {[string]: string|{identifier: string}}}}
-  local types_by_scope_up_to_selected_range_end = iter(typed_references)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        -- TODO: maybe extract this filter into some function, there are
-        -- similar ones for all the `before_` variables
-        local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
-
-        local is_in_scope = false
-        if declaration_scope then
-          is_in_scope = iter(scopes_for_selected_range):any(
-            ---@param si refactor.Scope
-            function(si)
-              return si == declaration_scope
-            end
-          )
+  local types_by_scope_up_to_selected_range_end = {}
+  for i = 1, #typed_references do
+    local r = typed_references[i]
+    local srow, scol, erow, ecol = r.identifier:range()
+    if cmp_pos(srow, scol, sel_erow, sel_ecol) <= 0 and cmp_pos(erow, ecol, sel_erow, sel_ecol) <= 0 then
+      local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
+      if declaration_scope and scopes_for_selected_range_set[declaration_scope] then
+        local entry = types_by_scope_up_to_selected_range_end[declaration_scope]
+        if not entry then
+          entry = { scope = declaration_scope, types = {} }
+          types_by_scope_up_to_selected_range_end[declaration_scope] = entry
         end
-
-        -- TODO: I can probably simplify this
-        local srow, scol, erow, ecol = r.identifier:range()
-        local node_start_pos = pos(in_buf, srow, scol)
-        local node_end_pos = pos(in_buf, erow, ecol)
-        return node_start_pos <= selected_end_pos and node_end_pos <= selected_end_pos and is_in_scope
+        entry.types[get_ref_text(r)] = r.type
       end
-    )
-    :fold(
-      {},
-      ---@param acc {[refactor.Scope]: {scope: refactor.Scope, types: {[string]: string|{identifier: string}}}}
-      ---@param r refactor.Reference
-      function(acc, r)
-        if r.type == nil or r.type == vim.NIL then return acc end
-
-        local scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
-        if not scope then return acc end
-
-        acc[scope] = acc[scope] or {}
-        acc[scope].types = acc[scope].types or {}
-        local identifier = ts.get_node_text(r.identifier, in_buf)
-        acc[scope].types[identifier] = r.type
-        acc[scope].scope = scope
-        return acc
-      end
-    )
+    end
+  end
 
   ---@type {scope: refactor.Scope, types: {[string]: string|{identifier: string}}}[]
   local types_with_scope_up_to_selected_range_end = vim.tbl_values(types_by_scope_up_to_selected_range_end)
@@ -414,191 +478,140 @@ local function extract_func(opts)
   -- Actuallyx2, they will be if I resolve the types in the correct order
   ---@cast scoped_types_up_to_selected_range_end{[string]: string}[]
 
-  ---@type refactor.Reference[]
-  local references_inside_selected_range = iter(references)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        local n = r.identifier
-        local node_range = range(in_buf, n:range())
-        return selected_range:has(node_range)
+  ---@param identifier string
+  ---@return refactor.Variable
+  local function identifier_to_variable(identifier)
+    local var_type = nil
+    for i = 1, #scoped_types_up_to_selected_range_end do
+      local t = scoped_types_up_to_selected_range_end[i][identifier]
+      if t ~= nil then
+        var_type = t
+        break
       end
-    )
-    :totable()
-
-  local reference_to_variable =
-    ---@param ri refactor.Reference
-    function(ri)
-      local identifier = ts.get_node_text(ri.identifier, in_buf)
-
-      ---@type {[string]: string}|nil
-      local types = iter(scoped_types_up_to_selected_range_end):find(
-        ---@param types {[string]: string}
-        function(types)
-          return types[identifier] ~= nil
-        end
-      )
-      local type = types and types[identifier]
-      return {
-        identifier = identifier,
-        type = type,
-      }
     end
+    return {
+      identifier = identifier,
+      type = var_type,
+    }
+  end
 
   ---@type refactor.Variable[]
-  local variables_inside_selected_range = iter(references_inside_selected_range)
-    :map(reference_to_variable)
-    :unique(
-      ---@param v refactor.Variable
-      function(v)
-        return v.identifier
+  local variables_inside_selected_range = {}
+  ---@type {[string]: boolean}
+  local seen_vars_inside = {}
+  ---@type {[string]: boolean}
+  local write_identifiers_inside_selected_range = {}
+  for i = 1, #references do
+    local r = references[i]
+    local srow, scol, erow, ecol = r.identifier:range()
+    if range_has_range(sel_srow, sel_scol, sel_erow, sel_ecol, sel_empty, srow, scol, erow, ecol) then
+      local identifier = get_ref_text(r)
+      if not seen_vars_inside[identifier] then
+        seen_vars_inside[identifier] = true
+        variables_inside_selected_range[#variables_inside_selected_range + 1] = identifier_to_variable(identifier)
       end
-    )
-    :totable()
-
-  local reference_to_text =
-    ---@param reference refactor.Reference
-    function(reference)
-      return ts.get_node_text(reference.identifier, in_buf)
+      if r.reference_type == "write" then write_identifiers_inside_selected_range[identifier] = true end
     end
-  ---@type string[]
-  local write_identifiers_inside_selected_range = iter(references_inside_selected_range)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        return r.reference_type == "write"
-      end
-    )
-    :map(reference_to_text)
-    :unique()
-    :totable()
+  end
 
-  ---@type string[]
-  local declarations_inside_selected_range = iter(declarations)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        local r_range = range(in_buf, r.identifier:range())
-        return selected_range:has(r_range)
-      end
-    )
-    :map(reference_to_text)
-    :totable()
+  ---@type {[string]: boolean}
+  local declarations_inside_selected_range = {}
+  ---@type {[string]: boolean}
+  local declarations_after_selected_range = {}
+  for i = 1, #declarations do
+    local d = declarations[i]
+    local srow, scol, erow, ecol = d.identifier:range()
+    if range_has_range(sel_srow, sel_scol, sel_erow, sel_ecol, sel_empty, srow, scol, erow, ecol) then
+      declarations_inside_selected_range[get_ref_text(d)] = true
+    end
+    if cmp_pos(sel_inc_erow, sel_inc_ecol, srow, scol) ~= 1 then
+      declarations_after_selected_range[get_ref_text(d)] = true
+    end
+  end
 
-  ---@type string[]
-  local declarations_before_output_range = iter(declarations)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
+  ---@type {[string]: boolean}
+  local candidate_arg_identifiers = {}
+  local has_candidate_args = false
+  for i = 1, #variables_inside_selected_range do
+    local identifier = variables_inside_selected_range[i].identifier
+    if not declarations_inside_selected_range[identifier] then
+      candidate_arg_identifiers[identifier] = true
+      has_candidate_args = true
+    end
+  end
 
-        local is_in_scope = false
-        if declaration_scope then
-          is_in_scope = iter(scopes_for_selected_range):any(
-            ---@param si refactor.Scope
-            function(si)
-              return si == declaration_scope
-            end
-          )
+  ---@type {[string]: boolean}
+  local declarations_before_output_range = {}
+  ---@type {[string]: boolean}
+  local declarations_before_selected_range = {}
+  if has_candidate_args then
+    for i = 1, #declarations do
+      local d = declarations[i]
+      local srow, scol, erow, ecol = d.identifier:range()
+      local before_output = range_le_start(in_buf, srow, scol, erow, ecol, out_srow, out_scol)
+      local before_selected = range_lt_start(in_buf, srow, scol, erow, ecol, sel_srow, sel_scol)
+      if before_output or before_selected then
+        local identifier = get_ref_text(d)
+        if candidate_arg_identifiers[identifier] then
+          local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, d, in_buf)
+          if declaration_scope and scopes_for_selected_range_set[declaration_scope] then
+            if before_output then declarations_before_output_range[identifier] = true end
+            if before_selected then declarations_before_selected_range[identifier] = true end
+          end
         end
-
-        local node_range = range(in_buf, r.identifier:range())
-        return node_range <= output_range and is_in_scope
       end
-    )
-    :map(reference_to_text)
-    :totable()
-  ---@type string[]
-  local declarations_before_selected_range = iter(declarations)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
-
-        local is_in_scope = false
-        if declaration_scope then
-          is_in_scope = iter(scopes_for_selected_range):any(
-            ---@param si refactor.Scope
-            function(si)
-              return si == declaration_scope
-            end
-          )
-        end
-
-        local node_range = range(in_buf, r.identifier:range())
-        return node_range < selected_range and is_in_scope
-      end
-    )
-    :map(reference_to_text)
-    :totable()
-  local declarations_after_selected_range = iter(declarations)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        local node_range = range(in_buf, r.identifier:range())
-        return node_range >= selected_range
-      end
-    )
-    :map(reference_to_text)
-    :totable()
+    end
+  end
 
   ---@type refactor.Variable[]
-  local args = iter(variables_inside_selected_range)
-    :filter(
-      ---@param r refactor.Variable
-      function(r)
-        -- TODO: not only check if there are declarations inside the extracted
-        -- range. Check if the first usage of the identifier is after the end
-        -- of the first declaration inside the extracted range
-        return not vim.list_contains(declarations_inside_selected_range, r.identifier)
-          and not vim.list_contains(declarations_before_output_range, r.identifier)
-          and vim.list_contains(declarations_before_selected_range, r.identifier)
-      end
-    )
-    :totable()
+  local args = {}
+  for i = 1, #variables_inside_selected_range do
+    local v = variables_inside_selected_range[i]
+    -- TODO: not only check if there are declarations inside the extracted
+    -- range. Check if the first usage of the identifier is after the end
+    -- of the first declaration inside the extracted range
+    if
+      not declarations_inside_selected_range[v.identifier]
+      and not declarations_before_output_range[v.identifier]
+      and declarations_before_selected_range[v.identifier]
+    then
+      args[#args + 1] = v
+    end
+  end
 
-  ---@type string[]
-  local variables_after_selected_range = iter(references)
-    :filter(
-      ---@param r refactor.Reference
-      function(r)
-        local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
-
-        local is_in_scope = false
-        if declaration_scope then
-          is_in_scope = iter(scopes_for_selected_range):any(
-            ---@param si refactor.Scope
-            function(si)
-              return si == declaration_scope
-            end
-          )
-        end
-
-        local node_range = range(in_buf, r.identifier:range())
-        return node_range > selected_range and is_in_scope
-      end
-    )
-    :map(reference_to_variable)
-    :unique(
-      ---@param v refactor.Variable
-      function(v)
-        return v.identifier
-      end
-    )
-    :totable()
   ---@type refactor.Variable[]
-  local return_values = iter(variables_after_selected_range)
-    :filter(
-      ---@param v refactor.Variable
-      function(v)
-        -- TODO: I should actually check if the declaration if before and has
-        -- the same scope as the write_declaration before taking it into
-        -- account
-        return vim.list_contains(write_identifiers_inside_selected_range, v.identifier)
-          and not vim.list_contains(declarations_after_selected_range, v.identifier)
+  local return_values = {}
+  if next(write_identifiers_inside_selected_range) ~= nil then
+    ---@type {[string]: boolean}
+    local seen_returns = {}
+    for i = 1, #references do
+      local r = references[i]
+      local srow, scol = r.identifier:start()
+      local is_after
+      if sel_empty then
+        is_after = cmp_pos(sel_erow, sel_ecol, srow, scol) ~= 1
+      else
+        is_after = cmp_pos(sel_inc_erow, sel_inc_ecol, srow, scol) == -1
       end
-    )
-    :totable()
+      if is_after then
+        local identifier = get_ref_text(r)
+        if
+          write_identifiers_inside_selected_range[identifier]
+          and not declarations_after_selected_range[identifier]
+          and not seen_returns[identifier]
+        then
+          local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
+          if declaration_scope and scopes_for_selected_range_set[declaration_scope] then
+            -- TODO: I should actually check if the declaration if before and has
+            -- the same scope as the write_declaration before taking it into
+            -- account
+            seen_returns[identifier] = true
+            return_values[#return_values + 1] = identifier_to_variable(identifier)
+          end
+        end
+      end
+    end
+  end
 
   local expandtab = vim.bo[out_buf].expandtab
 
