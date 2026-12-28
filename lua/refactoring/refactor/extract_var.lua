@@ -249,14 +249,6 @@ function M.extract_var(range_type, config)
               return os_start_pos <= node_start_pos
             end
           )
-          _G.aux = _G.aux or {}
-          table.insert(_G.aux, {
-            os_range,
-            not os.inside_only,
-            smallest_common_inside_scope_range:has(os_range),
-            not is_in_nested_scope,
-            is_before_matching_nodes,
-          })
           return not os.inside_only
             and smallest_common_inside_scope_range:has(os_range)
             and not is_in_nested_scope
