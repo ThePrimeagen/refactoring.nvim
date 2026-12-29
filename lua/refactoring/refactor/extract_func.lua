@@ -227,77 +227,6 @@ end
 ---@field fn_name string
 ---@field config refactor.Config
 
----@param r1 integer
----@param c1 integer
----@param r2 integer
----@param c2 integer
----@return integer
-local function cmp_pos(r1, c1, r2, c2)
-  if r1 ~= r2 then return r1 > r2 and 1 or -1 end
-  if c1 ~= c2 then return c1 > c2 and 1 or -1 end
-  return 0
-end
-
----@param buf integer
----@param row integer
----@param col integer
----@return integer, integer
-local function to_inclusive_pos(buf, row, col)
-  if col > 0 then
-    return row, col - 1
-  elseif col == 0 and row > 0 then
-    local prev_row = row - 1
-    return prev_row, #api.nvim_buf_get_lines(buf, prev_row, prev_row + 1, true)[1]
-  end
-  return row, col
-end
-
----@param buf integer
----@param sr integer
----@param sc integer
----@param er integer
----@param ec integer
----@param target_sr integer
----@param target_sc integer
----@return boolean
-local function range_lt_start(buf, sr, sc, er, ec, target_sr, target_sc)
-  if cmp_pos(sr, sc, er, ec) ~= -1 then return cmp_pos(er, ec, target_sr, target_sc) ~= 1 end
-  local ier, iec = to_inclusive_pos(buf, er, ec)
-  return cmp_pos(ier, iec, target_sr, target_sc) == -1
-end
-
----@param buf integer
----@param sr integer
----@param sc integer
----@param er integer
----@param ec integer
----@param target_sr integer
----@param target_sc integer
----@return boolean
-local function range_le_start(buf, sr, sc, er, ec, target_sr, target_sc)
-  if cmp_pos(sr, sc, er, ec) ~= -1 then return cmp_pos(er, ec, target_sr, target_sc) ~= 1 end
-  local ier, iec = to_inclusive_pos(buf, er, ec)
-  return cmp_pos(ier, iec, target_sr, target_sc) ~= 1
-end
-
----@param osr integer
----@param osc integer
----@param oer integer
----@param oec integer
----@param outer_empty boolean
----@param isr integer
----@param isc integer
----@param ier integer
----@param iec integer
----@return boolean
-local function range_has_range(osr, osc, oer, oec, outer_empty, isr, isc, ier, iec)
-  if outer_empty then return false end
-  if cmp_pos(isr, isc, ier, iec) ~= -1 then
-    if cmp_pos(osr, osc, ier, iec) ~= -1 or cmp_pos(oer, oec, isr, isc) ~= 1 then return false end
-  end
-  return cmp_pos(osr, osc, isr, isc) ~= 1 and cmp_pos(oer, oec, ier, iec) ~= -1
-end
-
 ---@param opts refactor.extract_func.Opts
 local function extract_func(opts)
   local apply_text_edits = require("refactoring.utils").apply_text_edits
@@ -379,15 +308,7 @@ local function extract_func(opts)
 
   local declarations_by_scope = get_declarations_by_scope(references, scopes, in_buf)
 
-  local sel_srow = selected_range.start_row
-  local sel_scol = selected_range.start_col
-  local sel_erow = selected_range.end_row
-  local sel_ecol = selected_range.end_col
-  local sel_empty = cmp_pos(sel_srow, sel_scol, sel_erow, sel_ecol) ~= -1
-  local sel_inc_erow, sel_inc_ecol = sel_erow, sel_ecol
-  if not sel_empty then sel_inc_erow, sel_inc_ecol = to_inclusive_pos(selected_range.buf, sel_erow, sel_ecol) end
-  local out_srow = output_range.start_row
-  local out_scol = output_range.start_col
+  local selected_end_pos = pos(selected_range.buf, selected_range.end_row, selected_range.end_col)
 
   ---@type {[refactor.Reference]: string}
   local ref_text_cache = {}
@@ -421,7 +342,9 @@ local function extract_func(opts)
   for i = 1, #typed_references do
     local r = typed_references[i]
     local srow, scol, erow, ecol = r.identifier:range()
-    if cmp_pos(srow, scol, sel_erow, sel_ecol) <= 0 and cmp_pos(erow, ecol, sel_erow, sel_ecol) <= 0 then
+    local node_start_pos = pos(in_buf, srow, scol)
+    local node_end_pos = pos(in_buf, erow, ecol)
+    if node_start_pos <= selected_end_pos and node_end_pos <= selected_end_pos then
       local declaration_scope = get_declaration_scope(declarations_by_scope, scopes, r, in_buf)
       if declaration_scope and scopes_for_selected_range_set[declaration_scope] then
         local entry = types_by_scope_up_to_selected_range_end[declaration_scope]
@@ -503,8 +426,8 @@ local function extract_func(opts)
   local write_identifiers_inside_selected_range = {}
   for i = 1, #references do
     local r = references[i]
-    local srow, scol, erow, ecol = r.identifier:range()
-    if range_has_range(sel_srow, sel_scol, sel_erow, sel_ecol, sel_empty, srow, scol, erow, ecol) then
+    local node_range = range(in_buf, r.identifier:range())
+    if selected_range:has(node_range) then
       local identifier = get_ref_text(r)
       if not seen_vars_inside[identifier] then
         seen_vars_inside[identifier] = true
@@ -520,13 +443,9 @@ local function extract_func(opts)
   local declarations_after_selected_range = {}
   for i = 1, #declarations do
     local d = declarations[i]
-    local srow, scol, erow, ecol = d.identifier:range()
-    if range_has_range(sel_srow, sel_scol, sel_erow, sel_ecol, sel_empty, srow, scol, erow, ecol) then
-      declarations_inside_selected_range[get_ref_text(d)] = true
-    end
-    if cmp_pos(sel_inc_erow, sel_inc_ecol, srow, scol) ~= 1 then
-      declarations_after_selected_range[get_ref_text(d)] = true
-    end
+    local node_range = range(in_buf, d.identifier:range())
+    if selected_range:has(node_range) then declarations_inside_selected_range[get_ref_text(d)] = true end
+    if node_range >= selected_range then declarations_after_selected_range[get_ref_text(d)] = true end
   end
 
   ---@type {[string]: boolean}
@@ -547,9 +466,9 @@ local function extract_func(opts)
   if has_candidate_args then
     for i = 1, #declarations do
       local d = declarations[i]
-      local srow, scol, erow, ecol = d.identifier:range()
-      local before_output = range_le_start(in_buf, srow, scol, erow, ecol, out_srow, out_scol)
-      local before_selected = range_lt_start(in_buf, srow, scol, erow, ecol, sel_srow, sel_scol)
+      local node_range = range(in_buf, d.identifier:range())
+      local before_output = node_range <= output_range
+      local before_selected = node_range < selected_range
       if before_output or before_selected then
         local identifier = get_ref_text(d)
         if candidate_arg_identifiers[identifier] then
@@ -586,14 +505,8 @@ local function extract_func(opts)
     local seen_returns = {}
     for i = 1, #references do
       local r = references[i]
-      local srow, scol = r.identifier:start()
-      local is_after
-      if sel_empty then
-        is_after = cmp_pos(sel_erow, sel_ecol, srow, scol) ~= 1
-      else
-        is_after = cmp_pos(sel_inc_erow, sel_inc_ecol, srow, scol) == -1
-      end
-      if is_after then
+      local node_range = range(in_buf, r.identifier:range())
+      if node_range > selected_range then
         local identifier = get_ref_text(r)
         if
           write_identifiers_inside_selected_range[identifier]
