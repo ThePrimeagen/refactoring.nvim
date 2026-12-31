@@ -310,10 +310,12 @@ function M.get_selected_range(buf, range_type)
   range_start[1] = range_start[1] - 1
   local range_end = api.nvim_buf_get_mark(buf, "]")
   range_end[1] = range_end[1] - 1
-  range_end[2] = range_end[2] + 1
+  local end_line = api.nvim_buf_get_lines(buf, range_end[1], range_end[1] + 1, true)[1] or ""
   if range_type == "V" then
     range_start[2] = 0
-    range_end[2] = #api.nvim_buf_get_lines(buf, range_end[1], range_end[1] + 1, true)[1]
+    range_end[2] = #end_line
+  else
+    range_end[2] = math.min(range_end[2] + 1, #end_line)
   end
 
   return range(buf, range_start[1], range_start[2], range_end[1], range_end[2])

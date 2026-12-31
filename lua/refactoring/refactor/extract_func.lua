@@ -267,7 +267,15 @@ local function extract_func(opts)
   local input_fn = get_input_fn(in_buf, nested_lang_tree, selected_range)
   -- TODO: maybe use a different type? `input_fn.fn` is no needed after `get_input_fn`
   if not input_fn then input_fn = {} end
-  local output_node = get_output_node(in_buf, out_buf, lang, selected_range)
+  local local_helper = opts.config.refactor.extract_func.python_local_helper
+    and lang == "python"
+    and in_buf == out_buf
+    and not input_fn.method
+    and selected_range.start_col == 0
+  local output_node
+  if not local_helper then
+    output_node = get_output_node(in_buf, out_buf, lang, selected_range)
+  end
 
   local output_range ---@type vim.Range
   if output_node then
@@ -633,7 +641,8 @@ local function extract_func(opts)
     struct_name = input_fn.struct_name,
     struct_var_name = input_fn.struct_var_name,
   } .. "\n\n"
-  function_declaration = vim.text.indent((input_fn.method and 1 or 0) * indent_width, function_declaration)
+  local declaration_indent = local_helper and body_indent or (input_fn.method and 1 or 0) * indent_width
+  function_declaration = vim.text.indent(declaration_indent, function_declaration)
   if not expandtab then function_declaration:gsub("^(%s+)", function(spaces)
     return ("\t"):rep(#spaces)
   end) end

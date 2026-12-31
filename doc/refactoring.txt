@@ -49,6 +49,7 @@ Fields ~
 {show_success_message} (`boolean?`)
 {input} (`string[]?`)
 {preview_ns} (`integer?`)
+{python_local_helper?} (`boolean`) Keep the helper in the Python block for same-buffer selections starting at column zero outside methods.
 {code_generation?} (`refactor.extract_func.UserCodeGeneration`)
 
 ------------------------------------------------------------------------------
