@@ -49,11 +49,13 @@ local M = {}
 
 ---@private
 ---@class refactor.refactor.extract_func.Opts
+---@field python_local_helper? boolean
 ---@field input string[]?
 ---@field preview_ns integer?
 ---@field code_generation refactor.extract_func.CodeGeneration
 
 ---@class refactor.refactor.extract_func.UserOpts
+---@field python_local_helper? boolean Keep the helper in the Python block for same-buffer selections starting at column zero outside methods.
 ---@field show_success_message boolean?
 ---@field input string[]?
 ---@field preview_ns integer?
